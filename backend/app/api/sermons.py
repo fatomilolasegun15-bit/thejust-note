@@ -9,7 +9,6 @@ from app.models.entities import AudioAsset, Sermon, SermonStatus, Transcript, Se
 from app.core.config import settings
 from app.schemas.sermon import SermonCreate, SermonUpdate
 from app.services.note_generation import generate_notes
-from app.services.transcription import transcribe_audio
 
 router = APIRouter(prefix="/sermons", tags=["sermons"])
 
@@ -111,8 +110,8 @@ async def upload_sermon_audio(
         await file.close()
 
 
-@router.post("/{sermon_id}/transcribe", status_code=status.HTTP_201_CREATED)
-async def transcribe_sermon_audio(
+@router.post("/{sermon_id}/transcribe", status_code=status.HTTP_202_ACCEPTED)
+def transcribe_sermon_audio(
     sermon_id: UUID,
     ctx: TenantContext = Depends(get_current_tenant),
     db: Session = Depends(get_db),
@@ -136,48 +135,51 @@ async def transcribe_sermon_audio(
     source = (storage_dir / asset.storage_key).resolve()
     if source.parent != storage_dir or not source.is_file():
         raise HTTPException(404, "The stored audio file is unavailable")
+    if sermon.status == SermonStatus.transcribing:
+        raise HTTPException(409, "Transcription is already in progress")
 
     sermon.status = SermonStatus.transcribing
     db.commit()
+
+    from app.tasks.transcription import transcribe_sermon_task
     try:
-        result = await transcribe_audio(source)
-        previous = db.scalar(
-            select(Transcript)
-            .where(
-                Transcript.sermon_id == sermon.id,
-                Transcript.organisation_id == ctx.organisation_id,
-            )
-            .order_by(desc(Transcript.version))
+        job = transcribe_sermon_task.delay(
+            str(ctx.organisation_id), str(sermon.id), str(asset.id)
         )
-        transcript = Transcript(
-            organisation_id=ctx.organisation_id,
-            sermon_id=sermon.id,
-            version=(previous.version + 1 if previous else 1),
-            full_text=result["full_text"],
-            segments=result["segments"],
-            language=result["language"],
-            provider=settings.transcription_model,
-        )
-        db.add(transcript)
-        sermon.status = SermonStatus.transcribed
-        db.commit()
-        db.refresh(transcript)
-        return {
-            "id": str(transcript.id),
-            "version": transcript.version,
-            "language": transcript.language,
-            "full_text": transcript.full_text,
-            "segments": transcript.segments,
-            "status": sermon.status.value,
-        }
     except Exception as exc:
-        db.rollback()
-        failed_sermon = get_scoped_sermon(sermon_id, ctx, db)
-        failed_sermon.status = SermonStatus.failed
+        sermon.status = SermonStatus.uploaded
         db.commit()
-        if isinstance(exc, HTTPException):
-            raise
-        raise HTTPException(502, f"Transcription failed: {str(exc)}") from exc
+        raise HTTPException(503, "The transcription queue is unavailable") from exc
+
+    return {"task_id": job.id, "sermon_id": str(sermon.id), "status": sermon.status.value}
+
+
+@router.get("/{sermon_id}/transcription-status")
+def get_transcription_status(
+    sermon_id: UUID,
+    ctx: TenantContext = Depends(get_current_tenant),
+    db: Session = Depends(get_db),
+):
+    sermon = get_scoped_sermon(sermon_id, ctx, db)
+    latest = db.scalar(
+        select(Transcript)
+        .where(
+            Transcript.sermon_id == sermon.id,
+            Transcript.organisation_id == ctx.organisation_id,
+        )
+        .order_by(desc(Transcript.version))
+    )
+    return {
+        "sermon_id": str(sermon.id),
+        "status": sermon.status.value,
+        "transcript": ({
+            "id": str(latest.id),
+            "version": latest.version,
+            "language": latest.language,
+            "full_text": latest.full_text,
+            "segments": latest.segments,
+        } if latest else None),
+    }
 
 @router.get("")
 def list_sermons(ctx: TenantContext = Depends(get_current_tenant), db: Session = Depends(get_db)):
