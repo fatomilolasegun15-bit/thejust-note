@@ -23,6 +23,14 @@ services:
     depends_on:
       db: {condition: service_healthy}
       redis: {condition: service_started}
+  worker:
+    build: ./backend
+    command: ["celery", "-A", "app.celery_app.celery_app", "worker", "--loglevel=info"]
+    env_file: .env
+    volumes: ["sermon_uploads:/var/lib/thejustnote/uploads"]
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_started}
   web:
     build: ./frontend
     environment:
