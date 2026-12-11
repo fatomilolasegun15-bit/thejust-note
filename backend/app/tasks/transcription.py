@@ -12,7 +12,7 @@ from app.services.transcription import transcribe_audio
 
 
 @celery_app.task(name="thejustnote.transcribe_sermon")
-def transcribe_sermon_task(organisation_id: str, sermon_id: str, asset_id: str) -> dict:
+def transcribe_sermon_task(organisation_id: str, sermon_id: str, asset_id: str, duration_seconds: int = 0) -> dict:
     db = SessionLocal()
     try:
         set_tenant_context(db, organisation_id)
@@ -83,6 +83,10 @@ def transcribe_sermon_task(organisation_id: str, sermon_id: str, asset_id: str) 
             )
             if sermon is not None:
                 sermon.status = SermonStatus.failed
+                from app.models.entities import Organisation
+                organisation = db.scalar(select(Organisation).where(Organisation.id == UUID(organisation_id)).with_for_update())
+                if organisation is not None:
+                    organisation.ai_transcription_seconds_used = max(0, organisation.ai_transcription_seconds_used - duration_seconds)
                 db.commit()
         except Exception:
             db.rollback()
