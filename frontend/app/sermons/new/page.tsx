@@ -7,7 +7,8 @@ import { apiRequest } from "@/lib/api";
 import { getSession } from "@/lib/auth";
 
 type CreatedSermon = { id: string; title: string; status: string };
-type TranscriptResult = { id: string; version: number; language: string | null; full_text: string; segments: { start_seconds: number; end_seconds: number; text: string }[]; status: string };
+type TranscriptResult = { id: string; version: number; language: string | null; full_text: string; segments: { start_seconds: number; end_seconds: number; text: string }[] };
+type TranscriptionStatus = { status: string; transcript: TranscriptResult | null };
 
 export default function NewSermonPage() {
   const router = useRouter();
@@ -74,11 +75,24 @@ export default function NewSermonPage() {
     setTranscribing(true);
     setTranscriptionError("");
     try {
-      const result = await apiRequest<TranscriptResult>(`/sermons/${created.id}/transcribe`, {
+      await apiRequest<{ task_id: string; status: string }>(`/sermons/${created.id}/transcribe`, {
         method: "POST",
         token: session.access_token,
       });
-      setTranscript(result);
+      for (let attempt = 0; attempt < 360; attempt += 1) {
+        await new Promise(resolve => window.setTimeout(resolve, 3000));
+        const result = await apiRequest<TranscriptionStatus>(`/sermons/${created.id}/transcription-status`, {
+          token: session.access_token,
+        });
+        if (result.status === "transcribed" && result.transcript) {
+          setTranscript(result.transcript);
+          return;
+        }
+        if (result.status === "failed") {
+          throw new Error("Transcription failed. Check your API configuration and try again.");
+        }
+      }
+      throw new Error("Transcription is taking longer than expected. Return to the dashboard and check the sermon status.");
     } catch (err) {
       setTranscriptionError(err instanceof Error ? err.message : "Transcription failed. Please try again.");
     } finally {
