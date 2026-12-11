@@ -1,4 +1,5 @@
 from pathlib import Path
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy import select, desc, func
@@ -11,6 +12,38 @@ from app.schemas.sermon import SermonCreate, SermonUpdate
 from app.services.note_generation import generate_notes
 
 router = APIRouter(prefix="/sermons", tags=["sermons"])
+
+PLAN_CATALOG = [
+    {"id": "starter", "name": "Starter", "price_ngn": 12500, "billing_period": "monthly", "storage_gb": 5, "transcription_hours": 5, "features": ["AI sermon notes", "Sermon library", "Manual editing"]},
+    {"id": "church", "name": "Church", "price_ngn": 29500, "billing_period": "monthly", "storage_gb": 25, "transcription_hours": 20, "features": ["Everything in Starter", "Team collaboration", "Review and approval workflow"]},
+    {"id": "ministry_plus", "name": "Ministry Plus", "price_ngn": 69500, "billing_period": "monthly", "storage_gb": 100, "transcription_hours": 60, "features": ["Everything in Church", "Advanced team management", "Priority support"]},
+    {"id": "enterprise", "name": "Enterprise", "price_ngn": None, "billing_period": "custom", "storage_gb": None, "transcription_hours": None, "features": ["Multiple branches", "Custom storage and usage", "Dedicated support"]},
+]
+
+
+@router.get("/plans")
+def list_plans():
+    return {"currency": "NGN", "plans": PLAN_CATALOG, "launch_trial": {"duration_days": 90, "storage_gb": 5, "transcription_hours_per_month": 5}}
+
+@router.get("/storage/usage")
+def get_storage_usage(ctx: TenantContext = Depends(get_current_tenant), db: Session = Depends(get_db)):
+    organisation = db.scalar(select(Organisation).where(Organisation.id == ctx.organisation_id))
+    used = db.scalar(select(func.coalesce(func.sum(AudioAsset.size_bytes), 0)).where(AudioAsset.organisation_id == ctx.organisation_id)) or 0
+    now = datetime.now(timezone.utc)
+    trial_active = bool(organisation and organisation.trial_ends_at and organisation.trial_ends_at > now)
+    return {
+        "plan": organisation.storage_plan,
+        "subscription_status": organisation.subscription_status,
+        "trial_started_at": organisation.trial_started_at,
+        "trial_ends_at": organisation.trial_ends_at,
+        "trial_days_remaining": max((organisation.trial_ends_at - now).days, 0) if trial_active else 0,
+        "trial_active": trial_active,
+        "storage_used_bytes": used,
+        "storage_quota_bytes": organisation.storage_quota_bytes,
+        "storage_remaining_bytes": max(organisation.storage_quota_bytes - used, 0),
+        "usage_percent": round((used / organisation.storage_quota_bytes) * 100, 1) if organisation.storage_quota_bytes else 0,
+        "plans": PLAN_CATALOG,
+    }
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_sermon(payload: SermonCreate, ctx: TenantContext = Depends(get_current_tenant), db: Session = Depends(get_db)):
