@@ -31,7 +31,10 @@ class Organisation(Base):
     name: Mapped[str] = mapped_column(String(180), nullable=False)
     slug: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
     storage_plan: Mapped[str] = mapped_column(String(40), default="free", nullable=False)
-    storage_quota_bytes: Mapped[int] = mapped_column(Integer, default=524288000, nullable=False)
+    storage_quota_bytes: Mapped[int] = mapped_column(Integer, default=5368709120, nullable=False)
+    subscription_status: Mapped[str] = mapped_column(String(30), default="trialing", nullable=False)
+    trial_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    trial_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
     memberships: Mapped[list["Membership"]] = relationship(back_populates="organisation", cascade="all, delete-orphan")
 
