@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     openai_api_key: str | None = None
     openai_model: str = "gpt-4.1-mini"
     frontend_origin: str = "http://localhost:3000"
+    upload_dir: str = "/var/lib/thejustnote/uploads"
+    max_upload_bytes: int = 524288000
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 settings = Settings()
