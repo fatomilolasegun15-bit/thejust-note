@@ -1,10 +1,12 @@
-from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, status
+from pathlib import Path
+from uuid import UUID, uuid4
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy import select, desc
 from sqlalchemy.orm import Session
 from app.db import get_db
 from app.dependencies import TenantContext, get_current_tenant
-from app.models.entities import Sermon, SermonStatus, Transcript, SermonNote, MembershipRole
+from app.models.entities import AudioAsset, Sermon, SermonStatus, Transcript, SermonNote, MembershipRole
+from app.core.config import settings
 from app.schemas.sermon import SermonCreate, SermonUpdate
 from app.services.note_generation import generate_notes
 
@@ -17,6 +19,95 @@ def create_sermon(payload: SermonCreate, ctx: TenantContext = Depends(get_curren
     sermon = Sermon(organisation_id=ctx.organisation_id, created_by=ctx.user.id, **payload.model_dump())
     db.add(sermon); db.commit(); db.refresh(sermon)
     return sermon_payload(sermon)
+
+
+@router.post("/{sermon_id}/audio", status_code=status.HTTP_201_CREATED)
+async def upload_sermon_audio(
+    sermon_id: UUID,
+    file: UploadFile = File(...),
+    ctx: TenantContext = Depends(get_current_tenant),
+    db: Session = Depends(get_db),
+):
+    sermon = get_scoped_sermon(sermon_id, ctx, db)
+    if ctx.role == MembershipRole.member:
+        raise HTTPException(403, "Your role cannot upload sermon audio")
+
+    allowed = {
+        ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",
+        ".m4a": "audio/mp4",
+        ".mp4": "video/mp4",
+        ".webm": "audio/webm",
+    }
+    original_name = Path(file.filename or "").name
+    extension = Path(original_name).suffix.lower()
+    if extension not in allowed:
+        raise HTTPException(415, "Supported formats are MP3, WAV, M4A, MP4 and WEBM")
+
+    accepted_types = {
+        "audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav",
+        "audio/mp4", "video/mp4", "audio/webm", "video/webm",
+        "application/octet-stream",
+    }
+    if (file.content_type or "").lower() not in accepted_types:
+        raise HTTPException(415, "Unsupported audio file content type")
+
+    storage_dir = Path(settings.upload_dir).resolve()
+    storage_dir.mkdir(parents=True, exist_ok=True)
+    destination = storage_dir / f"{uuid4().hex}{extension}"
+    total_bytes = 0
+    header = b""
+
+    try:
+        with destination.open("wb") as output:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > settings.max_upload_bytes:
+                    raise HTTPException(413, "Audio file exceeds the 500 MB upload limit")
+                if len(header) < 16:
+                    header += chunk[:16 - len(header)]
+                output.write(chunk)
+
+        valid_signature = (
+            (extension == ".wav" and header.startswith(b"RIFF") and header[8:12] == b"WAVE")
+            or (extension == ".mp3" and (header.startswith(b"ID3") or (len(header) > 1 and header[0] == 0xFF and header[1] & 0xE0 == 0xE0)))
+            or (extension in {".m4a", ".mp4"} and len(header) >= 8 and header[4:8] == b"ftyp")
+            or (extension == ".webm" and header.startswith(bytes.fromhex("1A45DFA3")))
+        )
+        if not valid_signature:
+            raise HTTPException(415, "The file content does not match its extension")
+        if total_bytes == 0:
+            raise HTTPException(400, "The uploaded file is empty")
+
+        asset = AudioAsset(
+            organisation_id=ctx.organisation_id,
+            sermon_id=sermon.id,
+            storage_key=destination.name,
+            original_filename=original_name[:255],
+            content_type=allowed[extension],
+            size_bytes=total_bytes,
+        )
+        db.add(asset)
+        sermon.status = SermonStatus.uploaded
+        db.commit()
+        db.refresh(asset)
+        return {
+            "id": str(asset.id),
+            "sermon_id": str(sermon.id),
+            "filename": asset.original_filename,
+            "content_type": asset.content_type,
+            "size_bytes": asset.size_bytes,
+            "status": sermon.status.value,
+        }
+    except Exception:
+        db.rollback()
+        destination.unlink(missing_ok=True)
+        raise
+    finally:
+        await file.close()
 
 @router.get("")
 def list_sermons(ctx: TenantContext = Depends(get_current_tenant), db: Session = Depends(get_db)):
