@@ -201,6 +201,10 @@ def transcribe_sermon_audio(
     source = (storage_dir / asset.storage_key).resolve()
     if source.parent != storage_dir or not source.is_file():
         raise HTTPException(404, "The stored audio file is unavailable")
+    if not asset.duration_seconds:
+        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(source)], check=True, capture_output=True, text=True, timeout=60)
+        asset.duration_seconds = max(1, int(float(probe.stdout.strip())))
+        db.commit()
     if sermon.status == SermonStatus.transcribing:
         raise HTTPException(409, "Transcription is already in progress")
 
