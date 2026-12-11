@@ -1,4 +1,5 @@
 from pathlib import Path
+import subprocess
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
@@ -23,7 +24,7 @@ PLAN_CATALOG = [
 
 @router.get("/plans")
 def list_plans():
-    return {"currency": "NGN", "plans": PLAN_CATALOG, "launch_trial": {"duration_days": 90, "storage_gb": 5, "transcription_hours_per_month": 5}}
+    return {"currency": "NGN", "plans": PLAN_CATALOG, "launch_trial": {"duration_days": 90, "storage_gb": 5, "transcription_hours_per_month": 5, "ai_note_generations_per_month": 20}}
 
 @router.get("/storage/usage")
 def get_storage_usage(ctx: TenantContext = Depends(get_current_tenant), db: Session = Depends(get_db)):
@@ -42,6 +43,7 @@ def get_storage_usage(ctx: TenantContext = Depends(get_current_tenant), db: Sess
         "storage_quota_bytes": organisation.storage_quota_bytes,
         "storage_remaining_bytes": max(organisation.storage_quota_bytes - used, 0),
         "usage_percent": round((used / organisation.storage_quota_bytes) * 100, 1) if organisation.storage_quota_bytes else 0,
+        "ai_usage": {"transcription_seconds_used": organisation.ai_transcription_seconds_used, "transcription_seconds_limit": 18000, "transcription_seconds_remaining": max(18000 - organisation.ai_transcription_seconds_used, 0), "note_generations_used": organisation.ai_note_generations_used, "note_generations_limit": 20, "note_generations_remaining": max(20 - organisation.ai_note_generations_used, 0), "period_started_at": organisation.ai_usage_period_started_at},
         "plans": PLAN_CATALOG,
     }
 
@@ -141,6 +143,9 @@ async def upload_sermon_audio(
                 },
             )
 
+        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(destination)], check=True, capture_output=True, text=True, timeout=60)
+        duration_seconds = max(1, int(float(probe.stdout.strip())))
+
         asset = AudioAsset(
             organisation_id=ctx.organisation_id,
             sermon_id=sermon.id,
@@ -148,6 +153,7 @@ async def upload_sermon_audio(
             original_filename=original_name[:255],
             content_type=allowed[extension],
             size_bytes=total_bytes,
+            duration_seconds=duration_seconds,
         )
         db.add(asset)
         sermon.status = SermonStatus.uploaded
@@ -159,6 +165,7 @@ async def upload_sermon_audio(
             "filename": asset.original_filename,
             "content_type": asset.content_type,
             "size_bytes": asset.size_bytes,
+            "duration_seconds": asset.duration_seconds,
             "status": sermon.status.value,
         }
     except Exception:
@@ -197,16 +204,32 @@ def transcribe_sermon_audio(
     if sermon.status == SermonStatus.transcribing:
         raise HTTPException(409, "Transcription is already in progress")
 
+    organisation = db.scalar(select(Organisation).where(Organisation.id == ctx.organisation_id).with_for_update())
+    now = datetime.now(timezone.utc)
+    period_start = organisation.ai_usage_period_started_at or organisation.trial_started_at or now
+    if (now - period_start).days >= 30:
+        organisation.ai_usage_period_started_at = now
+        organisation.ai_transcription_seconds_used = 0
+        organisation.ai_note_generations_used = 0
+    elif organisation.ai_usage_period_started_at is None:
+        organisation.ai_usage_period_started_at = period_start
+    trial_active = bool(organisation.trial_ends_at and organisation.trial_ends_at > now)
+    if trial_active and organisation.subscription_status == "trialing":
+        limit_seconds = 5 * 60 * 60
+        if organisation.ai_transcription_seconds_used + asset.duration_seconds > limit_seconds:
+            raise HTTPException(429, detail={"message": "Your monthly trial transcription allowance is used up.", "used_seconds": organisation.ai_transcription_seconds_used, "limit_seconds": limit_seconds, "remaining_seconds": max(limit_seconds - organisation.ai_transcription_seconds_used, 0)})
+    organisation.ai_transcription_seconds_used += asset.duration_seconds
     sermon.status = SermonStatus.transcribing
     db.commit()
 
     from app.tasks.transcription import transcribe_sermon_task
     try:
         job = transcribe_sermon_task.delay(
-            str(ctx.organisation_id), str(sermon.id), str(asset.id)
+            str(ctx.organisation_id), str(sermon.id), str(asset.id), asset.duration_seconds
         )
     except Exception as exc:
         sermon.status = SermonStatus.uploaded
+        organisation.ai_transcription_seconds_used = max(0, organisation.ai_transcription_seconds_used - asset.duration_seconds)
         db.commit()
         raise HTTPException(503, "The transcription queue is unavailable") from exc
 
@@ -277,11 +300,24 @@ async def create_notes(sermon_id: UUID, ctx: TenantContext = Depends(get_current
         raise HTTPException(403, "Your role cannot generate sermon notes")
     transcript = db.scalar(select(Transcript).where(Transcript.sermon_id == sermon.id, Transcript.organisation_id == ctx.organisation_id).order_by(desc(Transcript.version)))
     if not transcript: raise HTTPException(409, "Add a transcript before generating notes")
+    organisation = db.scalar(select(Organisation).where(Organisation.id == ctx.organisation_id).with_for_update())
+    now = datetime.now(timezone.utc)
+    period_start = organisation.ai_usage_period_started_at or organisation.trial_started_at or now
+    if (now - period_start).days >= 30:
+        organisation.ai_usage_period_started_at = now
+        organisation.ai_transcription_seconds_used = 0
+        organisation.ai_note_generations_used = 0
+    elif organisation.ai_usage_period_started_at is None:
+        organisation.ai_usage_period_started_at = period_start
+    trial_active = bool(organisation.trial_ends_at and organisation.trial_ends_at > now)
+    if trial_active and organisation.subscription_status == "trialing" and organisation.ai_note_generations_used >= 20:
+        raise HTTPException(429, detail={"message": "Your monthly trial AI note allowance is used up.", "used": organisation.ai_note_generations_used, "limit": 20, "remaining": 0})
+    organisation.ai_note_generations_used += 1
     sermon.status = SermonStatus.generating; db.commit()
     try:
         generated = await generate_notes(transcript.full_text)
     except Exception as exc:
-        sermon.status = SermonStatus.failed; db.commit()
+        sermon.status = SermonStatus.failed; organisation.ai_note_generations_used = max(0, organisation.ai_note_generations_used - 1); db.commit()
         raise HTTPException(502, f"AI note generation failed: {str(exc)}")
     prior = db.scalar(select(SermonNote).where(SermonNote.sermon_id == sermon.id, SermonNote.organisation_id == ctx.organisation_id).order_by(desc(SermonNote.version)))
     note = SermonNote(organisation_id=ctx.organisation_id, sermon_id=sermon.id, version=(prior.version + 1 if prior else 1), content_json=generated.model_dump(mode="json"), created_by=ctx.user.id)
