@@ -1,7 +1,7 @@
 import enum
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, String, Text, UniqueConstraint, Index
+from sqlalchemy import BigInteger, Boolean, DateTime, Enum, ForeignKey, Integer, String, Text, UniqueConstraint, Index
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db import Base
@@ -31,7 +31,7 @@ class Organisation(Base):
     name: Mapped[str] = mapped_column(String(180), nullable=False)
     slug: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
     storage_plan: Mapped[str] = mapped_column(String(40), default="free", nullable=False)
-    storage_quota_bytes: Mapped[int] = mapped_column(Integer, default=5368709120, nullable=False)
+    storage_quota_bytes: Mapped[int] = mapped_column(BigInteger, default=5368709120, nullable=False)
     subscription_status: Mapped[str] = mapped_column(String(30), default="trialing", nullable=False)
     trial_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     trial_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
