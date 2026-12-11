@@ -6,11 +6,7 @@ import { useRouter } from "next/navigation";
 import { apiRequest } from "@/lib/api";
 import { getSession } from "@/lib/auth";
 
-type CreatedSermon = {
-  id: string;
-  title: string;
-  status: string;
-};
+type CreatedSermon = { id: string; title: string; status: string };
 
 export default function NewSermonPage() {
   const router = useRouter();
@@ -18,14 +14,15 @@ export default function NewSermonPage() {
   const [preacher, setPreacher] = useState("");
   const [scripture, setScripture] = useState("");
   const [description, setDescription] = useState("");
+  const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [created, setCreated] = useState<CreatedSermon | null>(null);
+  const [audioUploaded, setAudioUploaded] = useState(false);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
-
     const session = getSession();
     if (!session?.access_token) {
       router.replace("/login");
@@ -45,8 +42,19 @@ export default function NewSermonPage() {
         }),
       });
       setCreated(sermon);
+
+      if (file) {
+        const formData = new FormData();
+        formData.append("file", file);
+        await apiRequest(`/sermons/${sermon.id}/audio`, {
+          method: "POST",
+          token: session.access_token,
+          body: formData,
+        });
+        setAudioUploaded(true);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to save this sermon. Please try again.");
+      setError(err instanceof Error ? err.message : "Unable to complete the request. Please try again.");
     } finally {
       setBusy(false);
     }
@@ -60,7 +68,9 @@ export default function NewSermonPage() {
           <span className="eyebrow">SERMON SAVED</span>
           <h1>Your sermon record is ready.</h1>
           <p><b>{created.title}</b> has been saved to your church workspace.</p>
-          <p className="mutedText">Audio upload and transcription are not connected yet. Your sermon record is safely created.</p>
+          {file && audioUploaded && <p className="successText">Audio file uploaded successfully.</p>}
+          {file && !audioUploaded && <p className="authError" role="alert">The sermon record was saved, but audio upload failed: {error}</p>}
+          {!file && <p className="mutedText">No audio file was selected. You can upload one later.</p>}
           <div className="formFooter">
             <Link href="/" className="back">Return to dashboard</Link>
             <button className="primary" type="button" onClick={() => router.push("/")}>View dashboard →</button>
@@ -76,7 +86,7 @@ export default function NewSermonPage() {
       <div className="newHeader">
         <span className="eyebrow">SERMON WORKSPACE</span>
         <h1>Create a sermon</h1>
-        <p>Add the sermon details below. You can attach an audio recording after the upload service is connected.</p>
+        <p>Add sermon details and optionally attach an audio recording.</p>
       </div>
 
       <form className="formCard" onSubmit={handleSubmit}>
@@ -101,16 +111,19 @@ export default function NewSermonPage() {
           <textarea rows={4} value={description} onChange={event => setDescription(event.target.value)} placeholder="Add a short description (optional)" />
         </label>
 
-        <div className="uploadNotice">
+        <label>Audio recording</label>
+        <label className="upload">
+          <input type="file" accept=".mp3,.wav,.m4a,.mp4,.webm,audio/mpeg,audio/wav,audio/mp4,audio/webm,video/mp4" onChange={event => setFile(event.target.files?.[0] ?? null)} />
           <span className="uploadIcon">↑</span>
-          <div><b>Audio upload is the next integration step</b><small>Your sermon details will be saved now. Audio files are not uploaded from this form yet.</small></div>
-        </div>
+          <b>{file ? file.name : "Choose an audio file"}</b>
+          <small>{file ? `${(file.size / 1024 / 1024).toFixed(1)} MB selected` : "MP3, WAV, M4A, WEBM or MP4. Maximum 500 MB."}</small>
+        </label>
 
         {error && <p className="authError" role="alert">{error}</p>}
 
         <div className="formFooter">
-          <span>Your sermon record will be saved in the active church workspace.</span>
-          <button className="primary" type="submit" disabled={busy}>{busy ? "Saving sermon..." : "Save sermon →"}</button>
+          <span>Files upload to your church workspace.</span>
+          <button className="primary" type="submit" disabled={busy}>{busy ? "Saving and uploading..." : "Save sermon →"}</button>
         </div>
       </form>
     </main>
