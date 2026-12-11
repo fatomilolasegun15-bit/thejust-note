@@ -9,6 +9,7 @@ from app.models.entities import AudioAsset, Sermon, SermonStatus, Transcript, Se
 from app.core.config import settings
 from app.schemas.sermon import SermonCreate, SermonUpdate
 from app.services.note_generation import generate_notes
+from app.services.transcription import transcribe_audio
 
 router = APIRouter(prefix="/sermons", tags=["sermons"])
 
@@ -108,6 +109,75 @@ async def upload_sermon_audio(
         raise
     finally:
         await file.close()
+
+
+@router.post("/{sermon_id}/transcribe", status_code=status.HTTP_201_CREATED)
+async def transcribe_sermon_audio(
+    sermon_id: UUID,
+    ctx: TenantContext = Depends(get_current_tenant),
+    db: Session = Depends(get_db),
+):
+    sermon = get_scoped_sermon(sermon_id, ctx, db)
+    if ctx.role == MembershipRole.member:
+        raise HTTPException(403, "Your role cannot transcribe sermon audio")
+
+    asset = db.scalar(
+        select(AudioAsset)
+        .where(
+            AudioAsset.sermon_id == sermon.id,
+            AudioAsset.organisation_id == ctx.organisation_id,
+        )
+        .order_by(desc(AudioAsset.created_at))
+    )
+    if not asset:
+        raise HTTPException(409, "Upload an audio recording before transcription")
+
+    storage_dir = Path(settings.upload_dir).resolve()
+    source = (storage_dir / asset.storage_key).resolve()
+    if source.parent != storage_dir or not source.is_file():
+        raise HTTPException(404, "The stored audio file is unavailable")
+
+    sermon.status = SermonStatus.transcribing
+    db.commit()
+    try:
+        result = await transcribe_audio(source)
+        previous = db.scalar(
+            select(Transcript)
+            .where(
+                Transcript.sermon_id == sermon.id,
+                Transcript.organisation_id == ctx.organisation_id,
+            )
+            .order_by(desc(Transcript.version))
+        )
+        transcript = Transcript(
+            organisation_id=ctx.organisation_id,
+            sermon_id=sermon.id,
+            version=(previous.version + 1 if previous else 1),
+            full_text=result["full_text"],
+            segments=result["segments"],
+            language=result["language"],
+            provider=settings.transcription_model,
+        )
+        db.add(transcript)
+        sermon.status = SermonStatus.transcribed
+        db.commit()
+        db.refresh(transcript)
+        return {
+            "id": str(transcript.id),
+            "version": transcript.version,
+            "language": transcript.language,
+            "full_text": transcript.full_text,
+            "segments": transcript.segments,
+            "status": sermon.status.value,
+        }
+    except Exception as exc:
+        db.rollback()
+        failed_sermon = get_scoped_sermon(sermon_id, ctx, db)
+        failed_sermon.status = SermonStatus.failed
+        db.commit()
+        if isinstance(exc, HTTPException):
+            raise
+        raise HTTPException(502, f"Transcription failed: {str(exc)}") from exc
 
 @router.get("")
 def list_sermons(ctx: TenantContext = Depends(get_current_tenant), db: Session = Depends(get_db)):
