@@ -1,0 +1,16 @@
+{
+  "name": "thejust-note-web",
+  "version": "0.2.0",
+  "private": true,
+  "scripts": {"dev": "next dev", "build": "next build", "start": "next start", "lint": "eslint ."},
+  "dependencies": {
+    "@tiptap/extension-placeholder": "^2.11.5",
+    "@tiptap/react": "^2.11.5",
+    "@tiptap/starter-kit": "^2.11.5",
+    "next": "15.2.0",
+    "react": "19.0.0",
+    "react-dom": "19.0.0",
+    "lucide-react": "^0.468.0"
+  },
+  "devDependencies": {"@types/node": "^22", "@types/react": "^19", "@types/react-dom": "^19", "typescript": "^5.7.3", "eslint": "^9.20.0", "eslint-config-next": "15.2.0"}
+}

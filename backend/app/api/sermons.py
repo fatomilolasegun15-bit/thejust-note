@@ -1,0 +1,88 @@
+from uuid import UUID
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select, desc
+from sqlalchemy.orm import Session
+from app.db import get_db
+from app.dependencies import TenantContext, get_current_tenant
+from app.models.entities import Sermon, SermonStatus, Transcript, SermonNote, MembershipRole
+from app.schemas.sermon import SermonCreate, SermonUpdate
+from app.services.note_generation import generate_notes
+
+router = APIRouter(prefix="/sermons", tags=["sermons"])
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+def create_sermon(payload: SermonCreate, ctx: TenantContext = Depends(get_current_tenant), db: Session = Depends(get_db)):
+    if ctx.role == MembershipRole.member:
+        raise HTTPException(403, "Your role cannot create sermons")
+    sermon = Sermon(organisation_id=ctx.organisation_id, created_by=ctx.user.id, **payload.model_dump())
+    db.add(sermon); db.commit(); db.refresh(sermon)
+    return sermon_payload(sermon)
+
+@router.get("")
+def list_sermons(ctx: TenantContext = Depends(get_current_tenant), db: Session = Depends(get_db)):
+    rows = db.scalars(select(Sermon).where(Sermon.organisation_id == ctx.organisation_id).order_by(desc(Sermon.created_at))).all()
+    return [sermon_payload(row) for row in rows]
+
+@router.get("/{sermon_id}")
+def get_sermon(sermon_id: UUID, ctx: TenantContext = Depends(get_current_tenant), db: Session = Depends(get_db)):
+    sermon = get_scoped_sermon(sermon_id, ctx, db)
+    return sermon_payload(sermon)
+
+@router.patch("/{sermon_id}")
+def update_sermon(sermon_id: UUID, payload: SermonUpdate, ctx: TenantContext = Depends(get_current_tenant), db: Session = Depends(get_db)):
+    sermon = get_scoped_sermon(sermon_id, ctx, db)
+    for key, value in payload.model_dump(exclude_unset=True).items(): setattr(sermon, key, value)
+    db.commit(); db.refresh(sermon)
+    return sermon_payload(sermon)
+
+@router.post("/{sermon_id}/transcript", status_code=201)
+def save_transcript(sermon_id: UUID, payload: dict, ctx: TenantContext = Depends(get_current_tenant), db: Session = Depends(get_db)):
+    sermon = get_scoped_sermon(sermon_id, ctx, db)
+    if ctx.role == MembershipRole.member:
+        raise HTTPException(403, "Your role cannot add transcripts")
+    full_text = str(payload.get("full_text", "")).strip()
+    if not full_text: raise HTTPException(422, "full_text is required")
+    previous = db.scalar(select(Transcript).where(Transcript.sermon_id == sermon.id, Transcript.organisation_id == ctx.organisation_id).order_by(desc(Transcript.version)))
+    transcript = Transcript(organisation_id=ctx.organisation_id, sermon_id=sermon.id, version=(previous.version + 1 if previous else 1), full_text=full_text, segments=payload.get("segments", []), language=payload.get("language"), provider=payload.get("provider", "manual"))
+    sermon.status = SermonStatus.transcribed
+    db.add(transcript); db.commit(); db.refresh(transcript)
+    return {"id": str(transcript.id), "version": transcript.version, "full_text": transcript.full_text}
+
+@router.post("/{sermon_id}/generate-notes", status_code=202)
+async def create_notes(sermon_id: UUID, ctx: TenantContext = Depends(get_current_tenant), db: Session = Depends(get_db)):
+    sermon = get_scoped_sermon(sermon_id, ctx, db)
+    if ctx.role == MembershipRole.member:
+        raise HTTPException(403, "Your role cannot generate sermon notes")
+    transcript = db.scalar(select(Transcript).where(Transcript.sermon_id == sermon.id, Transcript.organisation_id == ctx.organisation_id).order_by(desc(Transcript.version)))
+    if not transcript: raise HTTPException(409, "Add a transcript before generating notes")
+    sermon.status = SermonStatus.generating; db.commit()
+    try:
+        generated = await generate_notes(transcript.full_text)
+    except Exception as exc:
+        sermon.status = SermonStatus.failed; db.commit()
+        raise HTTPException(502, f"AI note generation failed: {str(exc)}")
+    prior = db.scalar(select(SermonNote).where(SermonNote.sermon_id == sermon.id, SermonNote.organisation_id == ctx.organisation_id).order_by(desc(SermonNote.version)))
+    note = SermonNote(organisation_id=ctx.organisation_id, sermon_id=sermon.id, version=(prior.version + 1 if prior else 1), content_json=generated.model_dump(mode="json"), created_by=ctx.user.id)
+    sermon.status = SermonStatus.ready_for_review
+    db.add(note); db.commit(); db.refresh(note)
+    return {"note_id": str(note.id), "version": note.version, "content": note.content_json}
+
+@router.put("/{sermon_id}/notes/{note_id}")
+def save_edited_note(sermon_id: UUID, note_id: UUID, payload: dict, ctx: TenantContext = Depends(get_current_tenant), db: Session = Depends(get_db)):
+    sermon = get_scoped_sermon(sermon_id, ctx, db)
+    if ctx.role not in {MembershipRole.owner, MembershipRole.admin, MembershipRole.pastor, MembershipRole.editor}:
+        raise HTTPException(403, "Your role cannot edit sermon notes")
+    note = db.scalar(select(SermonNote).where(SermonNote.id == note_id, SermonNote.sermon_id == sermon.id, SermonNote.organisation_id == ctx.organisation_id))
+    if not note: raise HTTPException(404, "Sermon note not found")
+    note.editor_json = payload.get("editor_json")
+    note.is_approved = False
+    db.commit()
+    return {"id": str(note.id), "saved": True, "is_approved": False}
+
+def get_scoped_sermon(sermon_id: UUID, ctx: TenantContext, db: Session) -> Sermon:
+    sermon = db.scalar(select(Sermon).where(Sermon.id == sermon_id, Sermon.organisation_id == ctx.organisation_id))
+    if not sermon: raise HTTPException(404, "Sermon not found")
+    return sermon
+
+def sermon_payload(sermon: Sermon):
+    return {"id": str(sermon.id), "organisation_id": str(sermon.organisation_id), "title": sermon.title, "preacher_name": sermon.preacher_name, "sermon_date": sermon.sermon_date, "primary_scripture": sermon.primary_scripture, "description": sermon.description, "status": sermon.status.value, "created_at": sermon.created_at}
