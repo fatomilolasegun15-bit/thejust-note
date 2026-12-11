@@ -65,7 +65,13 @@ def get_storage_usage(ctx: TenantContext = Depends(get_current_tenant), db: Sess
     now = datetime.now(timezone.utc)
     refresh_ai_usage_period(organisation, now)
     db.commit()
-    transcription_limit, note_limit = require_workspace_entitlement(organisation, now)
+    if organisation.subscription_status == "trialing":
+        transcription_limit, note_limit = 18000, 20
+    elif organisation.subscription_status == "active":
+        plan_limits = {"starter": (18000, None), "church": (72000, None), "ministry_plus": (216000, None), "enterprise": (None, None)}
+        transcription_limit, note_limit = plan_limits.get(organisation.storage_plan, (None, None))
+    else:
+        transcription_limit, note_limit = None, None
     used = db.scalar(select(func.coalesce(func.sum(AudioAsset.size_bytes), 0)).where(AudioAsset.organisation_id == ctx.organisation_id)) or 0
     trial_active = organisation.subscription_status == "trialing" and bool(organisation.trial_ends_at and organisation.trial_ends_at > now)
     return {
