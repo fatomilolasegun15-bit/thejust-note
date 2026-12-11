@@ -2,7 +2,7 @@ import asyncio
 from pathlib import Path
 from uuid import UUID
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, text
 
 from app.celery_app import celery_app
 from app.core.config import settings
@@ -89,7 +89,7 @@ def transcribe_sermon_task(organisation_id: str, sermon_id: str, asset_id: str) 
         raise
     finally:
         try:
-            db.execute(__import__("sqlalchemy").text("RESET app.current_organisation_id"))
+            db.execute(text("RESET app.current_organisation_id"))
             db.commit()
         except Exception:
             db.rollback()
