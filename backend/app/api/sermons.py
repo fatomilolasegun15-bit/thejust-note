@@ -1,11 +1,11 @@
 from pathlib import Path
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
-from sqlalchemy import select, desc
+from sqlalchemy import select, desc, func
 from sqlalchemy.orm import Session
 from app.db import get_db
 from app.dependencies import TenantContext, get_current_tenant
-from app.models.entities import AudioAsset, Sermon, SermonStatus, Transcript, SermonNote, MembershipRole
+from app.models.entities import AudioAsset, Sermon, SermonStatus, Transcript, SermonNote, MembershipRole, Organisation
 from app.core.config import settings
 from app.schemas.sermon import SermonCreate, SermonUpdate
 from app.services.note_generation import generate_notes
@@ -31,6 +31,15 @@ async def upload_sermon_audio(
     sermon = get_scoped_sermon(sermon_id, ctx, db)
     if ctx.role == MembershipRole.member:
         raise HTTPException(403, "Your role cannot upload sermon audio")
+
+    # Lock the workspace row so simultaneous uploads cannot exceed its quota.
+    organisation = db.scalar(
+        select(Organisation)
+        .where(Organisation.id == ctx.organisation_id)
+        .with_for_update()
+    )
+    if not organisation:
+        raise HTTPException(404, "Church workspace not found")
 
     allowed = {
         ".mp3": "audio/mpeg",
@@ -81,6 +90,23 @@ async def upload_sermon_audio(
             raise HTTPException(415, "The file content does not match its extension")
         if total_bytes == 0:
             raise HTTPException(400, "The uploaded file is empty")
+
+        used_bytes = db.scalar(
+            select(func.coalesce(func.sum(AudioAsset.size_bytes), 0))
+            .where(AudioAsset.organisation_id == ctx.organisation_id)
+        ) or 0
+        if used_bytes + total_bytes > organisation.storage_quota_bytes:
+            remaining = max(organisation.storage_quota_bytes - used_bytes, 0)
+            raise HTTPException(
+                413,
+                detail={
+                    "message": "Your church workspace has reached its storage limit. Upgrade your monthly plan to upload more audio.",
+                    "storage_used_bytes": used_bytes,
+                    "storage_quota_bytes": organisation.storage_quota_bytes,
+                    "remaining_bytes": remaining,
+                    "storage_plan": organisation.storage_plan,
+                },
+            )
 
         asset = AudioAsset(
             organisation_id=ctx.organisation_id,
