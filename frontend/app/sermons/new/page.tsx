@@ -7,6 +7,7 @@ import { apiRequest } from "@/lib/api";
 import { getSession } from "@/lib/auth";
 
 type CreatedSermon = { id: string; title: string; status: string };
+type TranscriptResult = { id: string; version: number; language: string | null; full_text: string; segments: { start_seconds: number; end_seconds: number; text: string }[]; status: string };
 
 export default function NewSermonPage() {
   const router = useRouter();
@@ -19,6 +20,9 @@ export default function NewSermonPage() {
   const [error, setError] = useState("");
   const [created, setCreated] = useState<CreatedSermon | null>(null);
   const [audioUploaded, setAudioUploaded] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [transcript, setTranscript] = useState<TranscriptResult | null>(null);
+  const [transcriptionError, setTranscriptionError] = useState("");
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -60,6 +64,28 @@ export default function NewSermonPage() {
     }
   }
 
+  async function startTranscription() {
+    if (!created) return;
+    const session = getSession();
+    if (!session?.access_token) {
+      router.replace("/login");
+      return;
+    }
+    setTranscribing(true);
+    setTranscriptionError("");
+    try {
+      const result = await apiRequest<TranscriptResult>(`/sermons/${created.id}/transcribe`, {
+        method: "POST",
+        token: session.access_token,
+      });
+      setTranscript(result);
+    } catch (err) {
+      setTranscriptionError(err instanceof Error ? err.message : "Transcription failed. Please try again.");
+    } finally {
+      setTranscribing(false);
+    }
+  }
+
   if (created) {
     return (
       <main className="newPage">
@@ -69,6 +95,9 @@ export default function NewSermonPage() {
           <h1>Your sermon record is ready.</h1>
           <p><b>{created.title}</b> has been saved to your church workspace.</p>
           {file && audioUploaded && <p className="successText">Audio file uploaded successfully.</p>}
+          {audioUploaded && !transcript && <div className="transcriptionAction"><p>Audio is ready. Start transcription to create a timestamped transcript.</p><button className="primary" type="button" onClick={startTranscription} disabled={transcribing}>{transcribing ? "Transcribing audio..." : "Start transcription →"}</button></div>}
+          {transcriptionError && <p className="authError" role="alert">{transcriptionError}</p>}
+          {transcript && <section className="transcriptPreview"><h2>Transcript ready</h2><p>Version {transcript.version}{transcript.language ? ` · ${transcript.language}` : ""}</p><pre>{transcript.full_text}</pre></section>}
           {file && !audioUploaded && <p className="authError" role="alert">The sermon record was saved, but audio upload failed: {error}</p>}
           {!file && <p className="mutedText">No audio file was selected. You can upload one later.</p>}
           <div className="formFooter">
