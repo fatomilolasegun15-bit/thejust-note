@@ -46,12 +46,13 @@ async def transcribe_audio(source: Path) -> dict:
         chunks = _make_audio_chunks(source, chunk_dir)
 
         for chunk in chunks:
-            response = await client.audio.transcriptions.create(
-                model=settings.transcription_model,
-                file=chunk.open("rb"),
-                response_format="verbose_json",
-                timestamp_granularities=["segment"],
-            )
+            with chunk.open("rb") as audio_file:
+                response = await client.audio.transcriptions.create(
+                    model=settings.transcription_model,
+                    file=audio_file,
+                    response_format="verbose_json",
+                    timestamp_granularities=["segment"],
+                )
             text = (getattr(response, "text", "") or "").strip()
             if text:
                 full_text_parts.append(text)
