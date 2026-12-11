@@ -1,5 +1,5 @@
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -30,7 +30,8 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)):
         user = User(email=email, full_name=payload.full_name, password_hash=hash_password(payload.password))
     except ValueError as exc:
         raise HTTPException(422, str(exc))
-    org = Organisation(name=payload.organisation_name, slug=slug)
+    trial_started_at = datetime.now(timezone.utc)
+    org = Organisation(name=payload.organisation_name, slug=slug, storage_plan="launch_trial", storage_quota_bytes=5 * 1024 * 1024 * 1024, subscription_status="trialing", trial_started_at=trial_started_at, trial_ends_at=trial_started_at + timedelta(days=90))
     db.add_all([user, org]); db.flush()
     db.add(Membership(organisation_id=org.id, user_id=user.id, role=MembershipRole.owner))
     db.commit()
