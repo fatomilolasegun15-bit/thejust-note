@@ -35,6 +35,9 @@ class Organisation(Base):
     subscription_status: Mapped[str] = mapped_column(String(30), default="trialing", nullable=False)
     trial_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     trial_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ai_usage_period_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ai_transcription_seconds_used: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    ai_note_generations_used: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
     memberships: Mapped[list["Membership"]] = relationship(back_populates="organisation", cascade="all, delete-orphan")
 
@@ -87,6 +90,7 @@ class AudioAsset(Base):
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
     content_type: Mapped[str] = mapped_column(String(120), nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    duration_seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
     sermon: Mapped[Sermon] = relationship(back_populates="audio_assets")
 
