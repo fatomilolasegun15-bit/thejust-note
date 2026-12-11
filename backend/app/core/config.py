@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     refresh_token_days: int = 14
     openai_api_key: str | None = None
     openai_model: str = "gpt-4.1-mini"
+    transcription_model: str = "whisper-1"
     frontend_origin: str = "http://localhost:3000"
     upload_dir: str = "/var/lib/thejustnote/uploads"
     max_upload_bytes: int = 524288000
