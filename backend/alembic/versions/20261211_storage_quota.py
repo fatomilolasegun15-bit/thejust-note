@@ -13,7 +13,7 @@ def upgrade() -> None:
     if "storage_plan" not in columns:
         op.add_column("organisations", sa.Column("storage_plan", sa.String(length=40), nullable=False, server_default="free"))
     if "storage_quota_bytes" not in columns:
-        op.add_column("organisations", sa.Column("storage_quota_bytes", sa.Integer(), nullable=False, server_default="524288000"))
+        op.add_column("organisations", sa.Column("storage_quota_bytes", sa.BigInteger(), nullable=False, server_default="524288000"))
 
 
 def downgrade() -> None:
