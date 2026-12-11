@@ -19,6 +19,7 @@ services:
     build: ./backend
     env_file: .env
     ports: ["8000:8000"]
+    volumes: ["sermon_uploads:/var/lib/thejustnote/uploads"]
     depends_on:
       db: {condition: service_healthy}
       redis: {condition: service_started}
@@ -30,3 +31,4 @@ services:
     depends_on: [api]
 volumes:
   pgdata:
+  sermon_uploads:
